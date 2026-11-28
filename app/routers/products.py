@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..catalog import CAMPUS_PLACES, CATEGORIES, CONDITIONS, DELIVERY_FEE, FEES, LOCATIONS, OFF_CAMPUS, clean_location
 from ..db import get_db
+from ..hours import ordering_status
 from ..switches import courier_enabled, escrow_enabled
 from ..billing import CURRENCY, PURPOSE_PROMOTION, new_reference, paystack_initialize, promotion_fee_pesewas
 from ..models import ChatMessage, Delivery, Payment, Product, ProductImage, Review, User
@@ -66,6 +67,7 @@ def card(p: Product, u: User, imgs: list[str]) -> dict:
                 "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
                 "pickup_location": u.hostel_or_business_address or p.hall_location,
                 "pays_in_app": escrow_enabled() and bool(u.momo_recipient_code),
+                "ordering": ordering_status(u, p),
             }}
 
 @router.get("/meta")
@@ -113,6 +115,7 @@ async def detail(product_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
             "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
             "pickup_location": u.hostel_or_business_address or p.hall_location,
             "pays_in_app": escrow_enabled() and bool(u.momo_recipient_code),
+            "ordering": ordering_status(u, p),
             "phone_number": u.phone_number, "whatsapp_number": u.whatsapp_number,
         },
     }

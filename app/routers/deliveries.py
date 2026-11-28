@@ -20,6 +20,7 @@ from ..db import get_db
 from ..mailer import send_email
 from ..models import CourierPayout, Delivery, DeliveryOffer, Payment, Product, Review, User, DirectMessage
 from ..stock import complete_unit, release_unit, take_unit
+from ..hours import ordering_status
 from ..switches import courier_allowed, escrow_allowed, escrow_enabled
 from ..escrow import PURPOSE_ORDER, quote, release_to_seller, safe_refund
 from ..billing import CURRENCY as PAY_CURRENCY
@@ -187,6 +188,9 @@ async def request_delivery(data: DeliveryIn, user: User = Depends(current_user),
     seller = await db.get(User, product.seller_id)
     if seller is None:
         raise HTTPException(404, "Seller not found.")
+    hours = ordering_status(seller, product)
+    if not hours["open"]:
+        raise HTTPException(409, hours["message"])        
     pickup_location = seller.hostel_or_business_address or product.hall_location
     if not pickup_location:
         raise HTTPException(409, "The seller has not added a pickup location yet.")

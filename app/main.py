@@ -7,7 +7,7 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from . import realtime  # noqa: F401  registers live notification/message publishing
-from .routers import push as push_router, admin_stats, admin_users, ads, appeals, auth, deliveries, messages, notifications, payments, products, reviews, stores, uploads, vendors, friends, dm
+from .routers import push as push_router, admin_stats, admin_users, ads, appeals, auth, deliveries, messages, notifications, payments, products, reviews, stores, uploads, vendors, friends, dm, shop
 
 # Add this right at the very bottom of your main.py file:
 app = FastAPI(title="KNUST Mart API")
@@ -37,6 +37,7 @@ app.include_router(auth.router)
 app.include_router(admin_users.router)
 app.include_router(admin_stats.router)
 app.include_router(push_router.router)
+app.include_router(shop.router)
 app.include_router(appeals.router)
 app.include_router(messages.router)
 app.include_router(notifications.router)
@@ -122,6 +123,9 @@ async def _ensure_escrow_support(engine) -> None:
         "create unique index if not exists users_username_lower_key on users (lower(username))",
         "alter table deliveries drop constraint if exists deliveries_status_check",
         "alter table deliveries add constraint deliveries_status_check check (status in ('awaiting_seller','awaiting_payment','pending','ready_for_pickup','accepted','in_transit','delivered','failed','disputed','cancelled'))",
+                "alter table users add column if not exists shop_open_time text",
+        "alter table users add column if not exists shop_close_time text",
+        "alter table users add column if not exists shop_paused_on text",
     ]
     async with engine.begin() as conn:
         for s in stmts:
