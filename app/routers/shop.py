@@ -2,11 +2,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..hours import HARD_CLOSE, ordering_status, to_minutes
-from ..models import User
+from ..hours import FOOD_CATEGORY, HARD_CLOSE, ordering_status, to_minutes
+from ..models import Delivery, Product, User
 from ..security import current_user
 
 router = APIRouter(prefix="/shop", tags=["shop"])
@@ -56,3 +57,31 @@ async def pause_shop(data: PauseIn, user: User = Depends(current_user), db: Asyn
     user.shop_paused_on = datetime.now(timezone.utc).date().isoformat() if data.paused else None
     await db.commit()
     return ordering_status(user)
+
+@router.get("/dashboard")
+async def dashboard(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Numbers for the seller dashboard. Only orders paid through the app count as money."""
+    _seller(user)
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    paid = (Product.seller_id == user.id, Delivery.paid_at.is_not(None), Delivery.refunded_at.is_(None))
+
+    async def total(*conditions) -> float:
+        value = await db.scalar(
+            select(func.coalesce(func.sum(Delivery.item_amount), 0)).join(Product, Product.id == Delivery.product_id).where(*paid, *conditions)
+        )
+        return float(value or 0)
+
+    sold_today = await total(Delivery.paid_at >= start, Delivery.status.not_in(("cancelled", "failed")))
+    orders_today = await db.scalar(
+        select(func.count(Delivery.id)).join(Product, Product.id == Delivery.product_id).where(*paid, Delivery.paid_at >= start, Delivery.status.not_in(("cancelled", "failed")))
+    )
+    has_food = await db.scalar(select(func.count(Product.id)).where(Product.seller_id == user.id, Product.category == FOOD_CATEGORY))
+    return {
+        "hours": ordering_status(user),
+        "has_food": bool(has_food),
+        "sold_today": sold_today,
+        "orders_today": orders_today or 0,
+        "coming_tonight": await total(Delivery.status == "delivered", Delivery.seller_paid_at.is_(None)),
+        "on_the_way": await total(Delivery.status.in_(("pending", "ready_for_pickup", "accepted", "in_transit"))),
+        "paid_so_far": await total(Delivery.seller_paid_at.is_not(None)),
+    }
