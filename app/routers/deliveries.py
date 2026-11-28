@@ -20,7 +20,7 @@ from ..db import get_db
 from ..mailer import send_email
 from ..models import CourierPayout, Delivery, DeliveryOffer, Payment, Product, Review, User, DirectMessage
 from ..stock import complete_unit, release_unit, take_unit
-from ..switches import courier_allowed, escrow_allowed
+from ..switches import courier_allowed, escrow_allowed, escrow_enabled
 from ..escrow import PURPOSE_ORDER, quote, release_to_seller, safe_refund
 from ..billing import CURRENCY as PAY_CURRENCY
 from ..notifications import add_notification
@@ -190,10 +190,20 @@ async def request_delivery(data: DeliveryIn, user: User = Depends(current_user),
     pickup_location = seller.hostel_or_business_address or product.hall_location
     if not pickup_location:
         raise HTTPException(409, "The seller has not added a pickup location yet.")
+    seller_in_app = escrow_allowed(seller) and bool(seller.momo_recipient_code)
+    meetup = False
     if data.fulfillment_type == "pickup":
         dropoff_location = pickup_location
+        # Seller without a MoMo payout account: they walk to the place the buyer names (paid in person).
+        if escrow_enabled() and not seller_in_app and (data.dropoff_location or "").strip():
+            dropoff_location = clean_location(data.dropoff_location)
+            if not dropoff_location:
+                raise HTTPException(422, "Choose or type where the seller should meet you.")
+            meetup = dropoff_location != pickup_location
     else:
         dropoff_location = data.dropoff_location
+        if escrow_enabled() and not seller_in_app:
+            raise HTTPException(409, "This seller can't take in-app payment, so couriers can't deliver this item. Choose \"Seller meets me\" or pickup.")
 
     if data.fulfillment_type == "courier" and courier_price_range(pickup_location, dropoff_location) is None:
         raise HTTPException(409, "Courier delivery is only available between on-campus halls and hostels. Choose pickup instead.")
@@ -243,7 +253,7 @@ async def request_delivery(data: DeliveryIn, user: User = Depends(current_user),
     )
     add_notification(
         db, product.seller_id, "order_requested", "New order: open it to confirm you have the item",
-        f"A buyer requested delivery for {product.title}{picked}.",
+        (f"A buyer wants you to bring {product.title}{picked} to {dropoff_location}. Payment is in person (MoMo or cash)." if meetup else f"A buyer requested delivery for {product.title}{picked}."),
         f"/orders/{d.id}",
     )
     if data.fulfillment_type == "courier":
@@ -358,9 +368,11 @@ async def seller_response(
         # Escrow is off: the original flow. The buyer pays the seller in person at handover.
         if d.fulfillment_type == "pickup":
             d.status = "ready_for_pickup"
+            meet = d.dropoff_location != (user.hostel_or_business_address or product.hall_location)
             add_notification(
-                db, d.buyer_id, "order_ready_for_pickup", "Ready for pickup",
-                f"{product.title} is ready for you at {d.dropoff_location}.",
+                db, d.buyer_id, "order_ready_for_pickup", "The seller is bringing it" if meet else "Ready for pickup",
+                (f"{product.title} is confirmed. The seller will meet you at {d.dropoff_location}. Pay by MoMo or cash once you have it." if meet
+                 else f"{product.title} is ready for you at {d.dropoff_location}."),
                 f"/orders/{d.id}",
             )
         else:

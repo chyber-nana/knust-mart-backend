@@ -65,6 +65,7 @@ def card(p: Product, u: User, imgs: list[str]) -> dict:
             "seller": {
                 "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
                 "pickup_location": u.hostel_or_business_address or p.hall_location,
+                "pays_in_app": escrow_enabled() and bool(u.momo_recipient_code),
             }}
 
 @router.get("/meta")
@@ -111,6 +112,7 @@ async def detail(product_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
         "seller": {
             "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
             "pickup_location": u.hostel_or_business_address or p.hall_location,
+            "pays_in_app": escrow_enabled() and bool(u.momo_recipient_code),
             "phone_number": u.phone_number, "whatsapp_number": u.whatsapp_number,
         },
     }

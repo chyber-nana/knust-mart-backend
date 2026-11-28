@@ -76,7 +76,7 @@ async def advance_paid_order(db: AsyncSession, d: Delivery) -> None:
                          f"/orders/{d.id}")
     if product:
         add_notification(db, product.seller_id, "order_paid", "Buyer has paid",
-                         f"The buyer paid for {title}. You'll receive GH₵{d.item_amount:.2f} by MoMo once the handover is confirmed.",
+                        f"The buyer paid for {title}. GH₵{d.item_amount:.2f} is held safely and will be sent to your MoMo once the item is handed over."
                          f"/orders/{d.id}")
 
 
