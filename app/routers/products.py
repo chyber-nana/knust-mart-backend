@@ -64,6 +64,12 @@ class ProductIn(BaseModel):
     def _t(cls, v):
         return clean_time(v)
 
+
+class RestockIn(BaseModel):
+    add: int | None = Field(default=None, ge=1, le=100000)
+    stock: int | None = Field(default=None, ge=0, le=100000)
+
+
 class ProductPatch(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
@@ -97,6 +103,7 @@ async def images_for(db: AsyncSession, ids: list) -> dict:
 def card(p: Product, u: User, imgs: list[str]) -> dict:
     return {"id": str(p.id), "title": p.title, "price": float(p.price), "category": p.category, "condition": p.condition,
             "hall_location": p.hall_location, "stock": p.stock, "colors": p.colors or [], "sizes": p.sizes or [], "available_from": p.available_from, "available_until": p.available_until, "image": imgs[0] if imgs else None, "is_promoted": bool(p.is_promoted),
+            "is_food": p.category == FOOD_CATEGORY,
             "seller": {
                 "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
                 "pickup_location": u.hostel_or_business_address or p.hall_location,
@@ -107,6 +114,15 @@ def card(p: Product, u: User, imgs: list[str]) -> dict:
 @router.get("/meta")
 async def meta():
     return {"categories": CATEGORIES, "conditions": CONDITIONS, "locations": LOCATIONS, "fees": {t: {**v, "promotion": promotion_fee_pesewas() / 100} for t, v in FEES.items()}, "delivery_fee": DELIVERY_FEE, "courier_enabled": courier_enabled(), "escrow_enabled": escrow_enabled()}
+
+@router.get("/mine")
+async def my_listings(user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):
+    """The seller's own physical listings with stock, for the dashboard's quick restock list."""
+    rows = (await db.execute(select(Product).where(Product.seller_id == user.id, Product.category != "Services")
+                             .order_by(Product.created_at.desc()).limit(100))).scalars().all()
+    imgs = await images_for(db, [p.id for p in rows])
+    return [{"id": str(p.id), "title": p.title, "price": float(p.price), "stock": p.stock, "status": p.status,
+             "image": (imgs.get(p.id) or [None])[0]} for p in rows]
 
 @router.get("")
 async def browse(q: str | None = None, category: str | None = None, condition: str | None = None,
@@ -201,6 +217,19 @@ async def owned_product(product_id: uuid.UUID, user: User, db: AsyncSession) -> 
         raise HTTPException(403, "You can only manage your own listings.")
     return product
 
+@router.post("/{product_id}/restock")
+async def restock(product_id: uuid.UUID, data: RestockIn, user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):
+    """Quick stock change: add some units, or set the exact number. Reopens or closes the listing to match."""
+    if (data.add is None) == (data.stock is None):
+        raise HTTPException(422, "Send either how many to add, or the new stock number.")
+    product = await owned_product(product_id, user, db)
+    await db.refresh(product, with_for_update=True)
+    if product.stock is None:
+        raise HTTPException(409, "Services don't have stock.")
+    product.stock = product.stock + data.add if data.add is not None else data.stock
+    await sync_after_stock_edit(db, product)
+    await db.commit()
+    return {"stock": product.stock, "status": product.status}
 
 @router.patch("/{product_id}")
 async def edit_listing(

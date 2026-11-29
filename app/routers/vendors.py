@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..db import get_db
+from ..hours import FOOD_CATEGORY, ordering_status
 from ..models import Delivery, Product, Review, User, UserBadge
 from ..security import admin_user, current_user
 from .products import card, images_for
@@ -124,15 +125,23 @@ async def public_badges(db: AsyncSession, user: User) -> list[str]:
 @router.get("")
 async def discover_vendors(
     sort: str = "popular",
+    filter: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
     if sort not in {"popular", "trending"}:
         raise HTTPException(422, "Choose popular or trending.")
+    if filter not in (None, "food"):
+        raise HTTPException(422, "Choose 'food' or omit to include all vendors.")
     review_average = select(func.avg(Review.rating)).where(Review.vendor_id == User.id).scalar_subquery()
     review_count = select(func.count(Review.id)).where(Review.vendor_id == User.id).scalar_subquery()
     active_count = select(func.count(Product.id)).where(
         Product.seller_id == User.id,
         Product.status == "active",
+    ).scalar_subquery()
+    food_count = select(func.count(Product.id)).where(
+        Product.seller_id == User.id,
+        Product.status == "active",
+        Product.category == FOOD_CATEGORY,
     ).scalar_subquery()
     recent_activity = select(func.count(Delivery.id)).join(
         Product, Product.id == Delivery.product_id
@@ -145,44 +154,49 @@ async def discover_vendors(
         Product, Product.id == Delivery.product_id
     ).where(Product.seller_id == User.id, Delivery.status == "delivered").scalar_subquery()
     score = recent_activity if sort == "trending" else popularity
-    rows = (await db.execute(
-        select(
-            User,
-            review_average.label("rating"),
-            review_count.label("review_count"),
-            active_count.label("active_listings"),
-        )
-        .where(
-            User.is_banned.is_(False),
-            User.is_email_verified.is_(True),
-            User.store_activated_at.is_not(None),
-            User.store_suspended_at.is_(None),
-        )
-        .order_by(
-            score.desc(),
-            review_count.desc(),
-            active_count.desc(),
-            User.created_at.desc(),
-        )
-        .limit(12)
-    )).all()
+    stmt = select(
+        User,
+        review_average.label("rating"),
+        review_count.label("review_count"),
+        active_count.label("active_listings"),
+        food_count.label("food_count"),
+    ).where(
+        User.is_banned.is_(False),
+        User.is_email_verified.is_(True),
+        User.store_activated_at.is_not(None),
+        User.store_suspended_at.is_(None),
+    )
+    if filter == "food":
+        # Only vendors with at least one active Food & Snacks listing.
+        stmt = stmt.where(food_count > 0)
+    rows = (await db.execute(stmt.order_by(
+        score.desc(),
+        review_count.desc(),
+        active_count.desc(),
+        User.created_at.desc(),
+    ).limit(12))).all()
     return [{
-        "id": str(user.id),
-        "name": user.store_name or user.full_name,
-        "user_type": user.user_type,
-        "bio": user.store_bio,
-        "address": user.hostel_or_business_address,
-        "logo_url": user.logo_url,
-        "logo_position_x": user.logo_position_x,
-        "logo_position_y": user.logo_position_y,
-        "banner_url": user.banner_url,
-        "banner_position_x": user.banner_position_x,
-        "banner_position_y": user.banner_position_y,
-        "rating": float(rating) if rating else None,
-        "review_count": review_count,
-        "active_listings": active_listings,
-        "payout_verified": bool(user.momo_recipient_code),
-    } for user, rating, review_count, active_listings in rows]
+        **({
+            "id": str(user.id),
+            "name": user.store_name or user.full_name,
+            "user_type": user.user_type,
+            "bio": user.store_bio,
+            "address": user.hostel_or_business_address,
+            "logo_url": user.logo_url,
+            "logo_position_x": user.logo_position_x,
+            "logo_position_y": user.logo_position_y,
+            "banner_url": user.banner_url,
+            "banner_position_x": user.banner_position_x,
+            "banner_position_y": user.banner_position_y,
+            "rating": float(rating) if rating else None,
+            "review_count": review_count,
+            "active_listings": active_listings,
+            "payout_verified": bool(user.momo_recipient_code),
+        }),
+        "has_food": food_count > 0,
+        "food_count": food_count,
+        "ordering": ordering_status(user),
+    } for user, rating, review_count, active_listings, food_count in rows]
 
 
 @router.get("/{vendor_id}")
@@ -202,6 +216,7 @@ async def storefront(vendor_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     sales = (await db.execute(select(func.count(Delivery.id)).join(Product, Product.id == Delivery.product_id).where(Product.seller_id == u.id, Delivery.status == "delivered"))).scalar_one()
     rows = (await db.execute(select(Product).where(Product.seller_id == u.id, Product.status == "active").order_by(Product.created_at.desc()))).scalars().all()
     imgs = await images_for(db, [p.id for p in rows])
+    has_food = any(p.category == FOOD_CATEGORY for p in rows)
     # Public fields only: never expose the vendor's email.
     return {"id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type, "bio": u.store_bio,
             "address": u.hostel_or_business_address, "phone_number": u.phone_number, "whatsapp_number": u.whatsapp_number,
@@ -212,6 +227,8 @@ async def storefront(vendor_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
             "sales": sales, "rating": float(avg) if avg is not None else None, "review_count": n,
             "reviews": [{"id": r.id, "reviewer_name": reviewer.full_name, "rating": r.rating, "comment": r.comment}
                         for r, reviewer in reviews],
+            "has_food": has_food,
+            "ordering": ordering_status(u),
             "products": [card(p, u, imgs.get(p.id, [])) for p in rows]}
 
 
