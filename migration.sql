@@ -89,3 +89,7 @@ alter table users add column if not exists momo_name text;
 alter table users add column if not exists momo_recipient_code text;
 alter table deliveries drop constraint if exists deliveries_status_check;
 alter table deliveries add constraint deliveries_status_check check (status in ('awaiting_seller','awaiting_payment','pending','ready_for_pickup','accepted','in_transit','delivered','failed','disputed','cancelled'));
+
+-- Optional serving window per food listing (e.g. breakfast 06:00 to 10:00). Both nullable: NULL = all day.
+alter table products add column if not exists available_from text;
+alter table products add column if not exists available_until text;

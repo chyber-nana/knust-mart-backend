@@ -47,6 +47,9 @@ def ordering_status(user, product=None, now: datetime | None = None) -> dict:
         return {**base, "open": False, "paused": False, "message": f"Closed right now. Opens at {label(opens)}."}
     if current >= closes - LAST_ORDER_MINUTES:
         return {**base, "open": False, "paused": False, "message": f"Not taking more orders tonight. Opens tomorrow at {label(opens)}."}
+    af, au = getattr(product, "available_from", None), getattr(product, "available_until", None)
+    if af and au and not (to_minutes(af) <= current < to_minutes(au)):
+        return {**base, "open": False, "paused": False, "message": f"{product.title} is only served from {label(to_minutes(af))} to {label(to_minutes(au))}."}
     return {**base, "open": True, "paused": False, "message": None}
 
 PAYOUT_LABEL = "10:30pm"

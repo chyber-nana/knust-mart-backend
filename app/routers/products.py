@@ -1,13 +1,15 @@
 import os
+import re
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..catalog import CAMPUS_PLACES, CATEGORIES, CONDITIONS, DELIVERY_FEE, FEES, LOCATIONS, OFF_CAMPUS, clean_location
 from ..db import get_db
-from ..hours import ordering_status
+from ..hours import FOOD_CATEGORY, ordering_status, to_minutes
 from ..switches import courier_enabled, escrow_enabled
 from ..billing import CURRENCY, PURPOSE_PROMOTION, new_reference, paystack_initialize, promotion_fee_pesewas
 from ..models import ChatMessage, Delivery, Payment, Product, ProductImage, Review, User
@@ -25,6 +27,24 @@ def clean_options(v: list[str] | None) -> list[str]:
             seen.add(x.lower()); out.append(x)
     return out[:12]
 
+def clean_time(v):
+    """'' or None means all day; otherwise it must look like 18:30."""
+    if v is None or str(v).strip() == "":
+        return None
+    v = str(v).strip()
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        raise ValueError("Use a time like 18:30.")
+    return v
+
+
+def meal_window(start, end, category):
+    """Serving window only applies to food, and needs both times with the start earlier than the end."""
+    if category != FOOD_CATEGORY or not start or not end:
+        return None, None
+    if to_minutes(start) >= to_minutes(end):
+        raise HTTPException(422, "The 'until' time must be later than the 'from' time.")
+    return start, end
+
 class ProductIn(BaseModel):
     title: str = Field(min_length=3, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
@@ -36,6 +56,13 @@ class ProductIn(BaseModel):
     stock: int | None = Field(default=None, ge=0, le=100000)
     colors: list[str] = Field(default_factory=list, max_length=12)
     sizes: list[str] = Field(default_factory=list, max_length=12)
+    available_from: str | None = None
+    available_until: str | None = None
+
+    @field_validator("available_from", "available_until", mode="before")
+    @classmethod
+    def _t(cls, v):
+        return clean_time(v)
 
 class ProductPatch(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=120)
@@ -48,6 +75,13 @@ class ProductPatch(BaseModel):
     stock: int | None = Field(default=None, ge=0, le=100000)
     colors: list[str] | None = Field(default=None, max_length=12)
     sizes: list[str] | None = Field(default=None, max_length=12)
+    available_from: str | None = None
+    available_until: str | None = None
+
+    @field_validator("available_from", "available_until", mode="before")
+    @classmethod
+    def _t(cls, v):
+        return clean_time(v)
 
 class ProductStatusIn(BaseModel):
     status: str = Field(pattern="^(active|reserved|sold)$")
@@ -62,7 +96,7 @@ async def images_for(db: AsyncSession, ids: list) -> dict:
 
 def card(p: Product, u: User, imgs: list[str]) -> dict:
     return {"id": str(p.id), "title": p.title, "price": float(p.price), "category": p.category, "condition": p.condition,
-            "hall_location": p.hall_location, "stock": p.stock, "colors": p.colors or [], "sizes": p.sizes or [], "image": imgs[0] if imgs else None, "is_promoted": bool(p.is_promoted),
+            "hall_location": p.hall_location, "stock": p.stock, "colors": p.colors or [], "sizes": p.sizes or [], "available_from": p.available_from, "available_until": p.available_until, "image": imgs[0] if imgs else None, "is_promoted": bool(p.is_promoted),
             "seller": {
                 "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
                 "pickup_location": u.hostel_or_business_address or p.hall_location,
@@ -93,6 +127,8 @@ async def browse(q: str | None = None, category: str | None = None, condition: s
     if min_price is not None: stmt = stmt.where(Product.price >= min_price)
     if max_price is not None: stmt = stmt.where(Product.price <= max_price)
     if sellers == "student": stmt = stmt.where(User.user_type == "student")
+    clock = datetime.now(timezone.utc).strftime("%H:%M")  # Ghana is GMT, so UTC is local time
+    stmt = stmt.where(or_(Product.available_from.is_(None), and_(Product.available_from <= clock, Product.available_until > clock)))
     rows = (await db.execute(stmt.order_by(Product.is_promoted.desc(), Product.created_at.desc()).limit(60))).all()
     imgs = await images_for(db, [p.id for p, _ in rows])
     return [card(p, u, imgs.get(p.id, [])) for p, u in rows]
@@ -147,7 +183,8 @@ async def create(data: ProductIn, user: User = Depends(get_verified_user), db: A
         hall_location=None if is_service else location,
         stock=None if is_service else data.stock,
         colors=[] if is_service else clean_options(data.colors),
-        sizes=[] if is_service else clean_options(data.sizes)
+        sizes=[] if is_service else clean_options(data.sizes),
+        **dict(zip(("available_from", "available_until"), meal_window(data.available_from, data.available_until, data.category))),
     )
     db.add(p)
     await db.flush()
@@ -206,6 +243,10 @@ async def edit_listing(
     for key in ("colors", "sizes"):
         if key in changes:
             changes[key] = clean_options(changes[key])
+    if {"available_from", "available_until", "category"} & changes.keys():
+        changes["available_from"], changes["available_until"] = meal_window(
+            changes.get("available_from", product.available_from), changes.get("available_until", product.available_until),
+            changes.get("category", product.category))
     image_urls = changes.pop("image_urls", None)
     if image_urls is not None:
         if not all(is_uploaded_image_url(url) for url in image_urls):

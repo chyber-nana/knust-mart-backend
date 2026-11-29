@@ -129,6 +129,8 @@ async def _ensure_escrow_support(engine) -> None:
         "alter table users add column if not exists shop_paused_on text",
                 "alter table deliveries add column if not exists prep_minutes integer",
         "alter table deliveries add column if not exists cancel_reason text",
+        "alter table products add column if not exists available_from text",
+        "alter table products add column if not exists available_until text",
     ]
     async with engine.begin() as conn:
         for s in stmts:
