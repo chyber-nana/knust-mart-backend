@@ -255,6 +255,8 @@ class Delivery(Base):
     delivery_fee: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
     courier_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     seller_responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    prep_minutes: Mapped[int | None] = mapped_column(nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     delivery_qr_token: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     pin_code: Mapped[str] = mapped_column(CHAR(6), nullable=False)
     status: Mapped[str] = mapped_column(Text, default="pending", server_default="'pending'", nullable=False)

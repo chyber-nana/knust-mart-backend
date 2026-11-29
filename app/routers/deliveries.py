@@ -20,7 +20,7 @@ from ..db import get_db
 from ..mailer import send_email
 from ..models import CourierPayout, Delivery, DeliveryOffer, Payment, Product, Review, User, DirectMessage
 from ..stock import complete_unit, release_unit, take_unit
-from ..hours import ordering_status
+from ..hours import FOOD_CATEGORY, ordering_status
 from ..switches import courier_allowed, escrow_allowed, escrow_enabled
 from ..escrow import PURPOSE_ORDER, quote, release_to_seller, safe_refund
 from ..billing import CURRENCY as PAY_CURRENCY
@@ -46,6 +46,11 @@ class DeliveryIn(BaseModel):
 
 class SellerResponseIn(BaseModel):
     available: bool
+    prep_minutes: Literal[10, 20, 30] | None = None
+
+
+class SellerCancelIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=120)
 
 
 class OfferIn(BaseModel):
@@ -355,6 +360,8 @@ async def seller_response(
 
     now = datetime.now(timezone.utc)
     d.seller_responded_at = now
+    if data.available and product.category == FOOD_CATEGORY:
+        d.prep_minutes = data.prep_minutes or 20
     if not data.available:
         d.status = "failed"
         release_unit(product)
@@ -411,12 +418,32 @@ async def seller_response(
     d.status = "awaiting_payment"
     add_notification(
         db, d.buyer_id, "order_confirmed", "Seller confirmed: pay to secure your order",
-        f"{product.title} is available. Pay GH\u20b5{q['total']:.2f} (item GH\u20b5{q['item']:.2f}, delivery GH\u20b5{q['delivery']:.2f}, service fee GH\u20b5{q['service_fee']:.2f}). Your money is held until the handover is confirmed.",
+                f"{product.title} is available. Pay GH\u20b5{q['total']:.2f} (item GH\u20b5{q['item']:.2f}, delivery GH\u20b5{q['delivery']:.2f}, service fee GH\u20b5{q['service_fee']:.2f}). Your money is held until the handover is confirmed."
+        + (f" It will be ready about {d.prep_minutes} minutes after you pay." if d.prep_minutes else ""),
         f"/orders/{d.id}",
     )
     await db.commit()
     return {"status": d.status}
 
+@router.post("/{delivery_id}/seller-cancel")
+async def seller_cancel(delivery_id: str, data: SellerCancelIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """The seller cancels before handing the item over. Anything the buyer paid is refunded in full."""
+    d = await get_delivery(db, delivery_id)
+    product = (await db.execute(select(Product).where(Product.id == d.product_id).with_for_update())).scalar_one_or_none()
+    if product is None or product.seller_id != user.id:
+        raise HTTPException(403, "Only the seller can cancel this order.")
+    if d.status not in ("awaiting_payment", "pending", "ready_for_pickup", "accepted") or d.seller_released_at is not None:
+        raise HTTPException(409, "It is too late to cancel this order.")
+    reason = data.reason.strip()
+    d.status, d.cancel_reason = "cancelled", reason
+    release_unit(product)
+    await safe_refund(db, d, f"Seller cancelled: {reason}")
+    add_notification(db, d.buyer_id, "order_cancelled", "The seller cancelled your order",
+                     f"{product.title} was cancelled: {reason}." + (" You will get your money back in full." if d.paid_at else ""), f"/orders/{d.id}")
+    if d.courier_id:
+        add_notification(db, d.courier_id, "order_cancelled", "Delivery cancelled", f"The seller cancelled {product.title}.", "/courier")
+    await db.commit()
+    return {"status": d.status}
 
 @router.post("/{delivery_id}/pay")
 async def pay_for_order(delivery_id: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
@@ -688,6 +715,12 @@ async def accept(delivery_id: str, user: User = Depends(current_user), db: Async
         DeliveryOffer.delivery_id == d.id, DeliveryOffer.status == "open", DeliveryOffer.updated_at >= _fresh_offer_cutoff()))
     if not _fixed_accept_open(d, open_offers or 0):
         raise HTTPException(409, "Send an offer with your price. The buyer picks a courier.")
+    job_product = await db.get(Product, d.product_id)
+    if job_product and job_product.category == FOOD_CATEGORY:
+        food_jobs = await db.scalar(select(func.count(Delivery.id)).join(Product, Product.id == Delivery.product_id).where(
+            Delivery.courier_id == user.id, Delivery.status.in_(("accepted", "in_transit")), Product.category == FOOD_CATEGORY))
+        if (food_jobs or 0) >= 2:
+            raise HTTPException(409, "You can carry at most 2 food orders at once, so the food stays hot.")        
     active_jobs = (await db.execute(
         select(func.count(Delivery.id)).where(
             Delivery.courier_id == user.id,
@@ -950,6 +983,10 @@ async def mine(user: User = Depends(current_user), db: AsyncSession = Depends(ge
             "fee": d.delivery_fee,
             "item_amount": d.item_amount,
             "service_fee": d.service_fee,
+            "price": p.price,
+            "is_food": p.category == FOOD_CATEGORY,
+            "prep_minutes": d.prep_minutes,
+            "accept_by": (d.created_at + timedelta(minutes=5)).isoformat() if d.status == "awaiting_seller" and p.category == FOOD_CATEGORY else None,            
             "paid": d.paid_at is not None,
             "refunded": d.refunded_at is not None,
             "product_id": str(p.id),

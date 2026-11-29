@@ -61,13 +61,14 @@ async def _ensure_schema() -> None:
     await _ensure_promotion_support(engine)
     await _ensure_escrow_support(engine)
     import asyncio
-    from .escrow import send_announcement, sweeper
+    from .escrow import food_sweeper, send_announcement, sweeper
     from .db import Session
     from .switches import escrow_enabled
     if escrow_enabled():
         async with Session() as s:
             await send_announcement(s)
     asyncio.create_task(sweeper())
+    asyncio.create_task(food_sweeper())
 
 async def _ensure_promotion_support(engine) -> None:
     from sqlalchemy import text
@@ -126,6 +127,8 @@ async def _ensure_escrow_support(engine) -> None:
                 "alter table users add column if not exists shop_open_time text",
         "alter table users add column if not exists shop_close_time text",
         "alter table users add column if not exists shop_paused_on text",
+                "alter table deliveries add column if not exists prep_minutes integer",
+        "alter table deliveries add column if not exists cancel_reason text",
     ]
     async with engine.begin() as conn:
         for s in stmts:

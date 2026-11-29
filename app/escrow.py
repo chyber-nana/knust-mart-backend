@@ -223,6 +223,43 @@ async def send_announcement(db: AsyncSession) -> int:
     await db.commit()
     return n
 
+ACCEPT_MINUTES = 5
+COURIER_MINUTES = 15
+
+
+async def food_sweeper() -> None:
+    """Every 30 seconds: cancel food orders the vendor ignored (5 min) or that no courier took after payment (15 min, refunded)."""
+    from .db import Session
+    from .hours import FOOD_CATEGORY
+    while True:
+        try:
+            async with Session() as db:
+                now = datetime.now(timezone.utc)
+                late_vendor = (Delivery.status == "awaiting_seller") & (Delivery.created_at < now - timedelta(minutes=ACCEPT_MINUTES))
+                no_courier = ((Delivery.status == "pending") & Delivery.courier_id.is_(None) & Delivery.paid_at.is_not(None)
+                              & (Delivery.paid_at < now - timedelta(minutes=COURIER_MINUTES)))
+                rows = (await db.execute(select(Delivery, Product).join(Product, Product.id == Delivery.product_id).where(
+                    Product.category == FOOD_CATEGORY, late_vendor | no_courier))).all()
+                for d, p in rows:
+                    try:
+                        vendor_missed = d.status == "awaiting_seller"
+                        d.status = "cancelled"
+                        d.cancel_reason = "Vendor did not answer in 5 minutes" if vendor_missed else "No courier took the order in 15 minutes"
+                        release_unit(p)
+                        if vendor_missed:
+                            add_notification(db, d.buyer_id, "order_cancelled", "Order cancelled", f"The shop did not answer in time, so your order for {p.title} was cancelled. You were not charged.", f"/orders/{d.id}")
+                            add_notification(db, p.seller_id, "order_cancelled", "You missed an order", f"An order for {p.title} was cancelled because you did not answer within 5 minutes.", "/dashboard")
+                        else:
+                            await safe_refund(db, d, "No courier took the order")
+                            add_notification(db, d.buyer_id, "order_cancelled", "Order cancelled", f"No courier was free for {p.title}, so it was cancelled and your money is being refunded in full.", f"/orders/{d.id}")
+                            add_notification(db, p.seller_id, "order_cancelled", "Order cancelled", f"No courier took the order for {p.title}, so it was cancelled and refunded.", "/dashboard")
+                        await db.commit()
+                    except Exception:
+                        await db.rollback()
+        except Exception:
+            pass
+        await asyncio.sleep(30)
+
 
 async def sweeper() -> None:
     """Hourly: retry seller payouts, auto-release unconfirmed pickups, and pay couriers on Mondays."""
