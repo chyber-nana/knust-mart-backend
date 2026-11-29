@@ -49,6 +49,10 @@ class SellerResponseIn(BaseModel):
     prep_minutes: Literal[10, 20, 30] | None = None
 
 
+class PickupCodeIn(BaseModel):
+    pin_code: str = Field(min_length=6, max_length=6)
+
+
 class SellerCancelIn(BaseModel):
     reason: str = Field(min_length=2, max_length=120)
 
@@ -72,6 +76,16 @@ def _fixed_accept_open(d: Delivery, open_offers: int) -> bool:
     if open_offers or d.courier_available_at is None:
         return False
     return datetime.now(timezone.utc) >= d.courier_available_at + timedelta(minutes=FIXED_ACCEPT_AFTER_MINUTES)
+
+
+def _ready_at(d: Delivery) -> str | None:
+    """When a paid food order will be ready: payment time plus the vendor's prep time."""
+    if d.paid_at is None or not d.prep_minutes:
+        return None
+    return (d.paid_at + timedelta(minutes=d.prep_minutes)).isoformat()
+
+
+_code_tries: dict[str, int] = {}
 
 
 async def _pay_seller(db: AsyncSession, d: Delivery) -> None:
@@ -692,6 +706,8 @@ async def receipt(delivery_id: str, user: User = Depends(current_user), db: Asyn
         "buyer_id": str(d.buyer_id) if is_seller else None,
         "qr_token": d.delivery_qr_token if is_buyer and d.fulfillment_type == "courier" and d.status == "in_transit" else None,
         "pin_code": d.pin_code if is_buyer and d.fulfillment_type == "courier" and d.status == "in_transit" else None,
+        "pickup_code": d.pin_code if is_buyer and d.fulfillment_type == "pickup" and d.status == "ready_for_pickup" and d.paid_at and product.category == FOOD_CATEGORY else None,
+        "ready_at": _ready_at(d),        
         "reviewed": reviewed if is_buyer else None,
     }
 
@@ -771,6 +787,30 @@ async def confirm_pickup(
         f"The buyer confirmed pickup of {product.title}.",
         f"/orders/{d.id}",
     )
+    await db.commit()
+    await _pay_seller(db, d)
+    return {"status": d.status}
+
+@router.post("/{delivery_id}/seller-confirm-pickup")
+async def seller_confirm_pickup(delivery_id: str, data: PickupCodeIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Food pickup: the buyer shows a 6-digit code and the vendor types it in. That hands over the food and releases the money."""
+    d = await get_delivery(db, delivery_id)
+    product = await db.get(Product, d.product_id)
+    if product is None or product.seller_id != user.id:
+        raise HTTPException(403, "Only the seller can confirm this pickup.")
+    if d.fulfillment_type != "pickup" or d.status != "ready_for_pickup" or d.paid_at is None:
+        raise HTTPException(409, "This order is not waiting for pickup.")
+    key = str(d.id)
+    if _code_tries.get(key, 0) >= 5:
+        raise HTTPException(429, "Too many wrong codes. Ask the buyer to confirm on their phone instead.")
+    if not secrets.compare_digest(data.pin_code, d.pin_code):
+        _code_tries[key] = _code_tries.get(key, 0) + 1
+        raise HTTPException(400, "That code is not right. Check it with the buyer.")
+    _code_tries.pop(key, None)
+    d.status = "delivered"
+    d.completed_at = datetime.now(timezone.utc)
+    await complete_unit(db, product, d.id)
+    add_notification(db, d.buyer_id, "order_delivered", "Enjoy your food", f"{product.title} was handed over. Thank you!", f"/orders/{d.id}")
     await db.commit()
     await _pay_seller(db, d)
     return {"status": d.status}
@@ -986,6 +1026,7 @@ async def mine(user: User = Depends(current_user), db: AsyncSession = Depends(ge
             "price": p.price,
             "is_food": p.category == FOOD_CATEGORY,
             "prep_minutes": d.prep_minutes,
+            "ready_at": _ready_at(d),
             "accept_by": (d.created_at + timedelta(minutes=5)).isoformat() if d.status == "awaiting_seller" and p.category == FOOD_CATEGORY else None,            
             "paid": d.paid_at is not None,
             "refunded": d.refunded_at is not None,

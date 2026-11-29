@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .billing import CURRENCY, _paystack
 from .models import CourierPayout, Delivery, Notification, Product, User
 from .notifications import add_notification
-from .stock import release_unit
+from .stock import complete_unit, release_unit
 
 PURPOSE_ORDER = "order_payment"
 MOMO_CODES = {"mtn": "MTN", "vodafone": "VOD", "airteltigo": "ATL"}
@@ -61,7 +61,7 @@ async def advance_paid_order(db: AsyncSession, d: Delivery) -> None:
     if d.fulfillment_type == "pickup":
         d.status = "ready_for_pickup"
         add_notification(db, d.buyer_id, "order_ready_for_pickup", "Payment received: ready for pickup",
-                         f"{title} is ready for you at {d.dropoff_location}. Your money is held safely until you collect it.",
+                         f"{title} will be ready at {d.dropoff_location}" + (f" in about {d.prep_minutes} minutes. Show your 6-digit code to the shop when you collect it." if d.prep_minutes else ". Your money is held safely until you collect it."),
                          f"/orders/{d.id}")
     else:
         d.status = "pending"
@@ -227,6 +227,7 @@ async def send_announcement(db: AsyncSession) -> int:
     return n
 
 ACCEPT_MINUTES = 5
+NO_SHOW_MINUTES = 30
 COURIER_MINUTES = 15
 
 
@@ -262,6 +263,24 @@ async def food_sweeper() -> None:
                         await db.rollback()
         except Exception:
             pass
+        try:
+            async with Session() as db:
+                no_show = (await db.execute(select(Delivery, Product).join(Product, Product.id == Delivery.product_id).where(
+                    Product.category == FOOD_CATEGORY, Delivery.fulfillment_type == "pickup", Delivery.status == "ready_for_pickup",
+                    Delivery.paid_at.is_not(None), Delivery.refunded_at.is_(None), Delivery.prep_minutes.is_not(None)))).all()
+                for d, p in no_show:
+                    if d.paid_at + timedelta(minutes=d.prep_minutes + NO_SHOW_MINUTES) > datetime.now(timezone.utc):
+                        continue
+                    try:
+                        d.status, d.completed_at = "delivered", datetime.now(timezone.utc)
+                        await complete_unit(db, p, d.id)
+                        add_notification(db, d.buyer_id, "order_delivered", "Collection time passed", f"Your {p.title} was ready but not collected within {NO_SHOW_MINUTES} minutes, so the shop has been paid.", f"/orders/{d.id}")
+                        add_notification(db, p.seller_id, "order_delivered", "Buyer did not collect", f"The buyer did not collect {p.title}. You will be paid in tonight's batch.", "/dashboard")
+                        await db.commit()
+                    except Exception:
+                        await db.rollback()
+        except Exception:
+            pass        
         try:
             from .hours import payout_cutoff
             now = datetime.now(timezone.utc)
