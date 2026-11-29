@@ -70,6 +70,7 @@ async def send_product_spotlight() -> int:
                 User.is_email_verified.is_(True),
                 or_(User.user_type != "student", User.is_verified_student.is_(True)),
                 User.is_banned.is_(False),
+                User.receive_product_promotions.is_(True),
                 User.anonymized_at.is_(None),
                 or_(ProductPromoLog.sent_at.is_(None), ProductPromoLog.sent_at < cutoff),
             )

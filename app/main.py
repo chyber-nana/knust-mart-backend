@@ -58,6 +58,9 @@ async def _ensure_schema() -> None:
     from .stock import ensure_stock_column
     await ensure_stock_column(engine)
     await _ensure_moderation_columns(engine)
+    async with engine.begin() as conn:
+        from sqlalchemy import text
+        await conn.execute(text("alter table users add column if not exists receive_product_promotions boolean not null default true"))
     await _ensure_promotion_support(engine)
     await _ensure_escrow_support(engine)
     import asyncio

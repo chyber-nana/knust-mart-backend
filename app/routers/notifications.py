@@ -121,3 +121,23 @@ async def admin_broadcast(
         ))
     await db.commit()
     return {"sent": len(recipients)}
+
+
+class ProductPromotionPreferenceIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/preferences/product-promotions")
+async def get_product_promotion_preference(user: User = Depends(current_user)):
+    return {"enabled": bool(user.receive_product_promotions)}
+
+
+@router.patch("/preferences/product-promotions")
+async def set_product_promotion_preference(
+    data: ProductPromotionPreferenceIn,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user.receive_product_promotions = data.enabled
+    await db.commit()
+    return {"enabled": user.receive_product_promotions}
