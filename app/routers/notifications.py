@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, Field
 
 from ..db import get_db
 from ..models import Notification, User
 from ..realtime import user_event_stream
-from ..security import current_user
+from ..security import current_user, admin_user
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
@@ -80,3 +81,43 @@ async def mark_all_read(
     )
     await db.commit()
     return {"ok": True}
+
+
+class AdminBroadcastIn(BaseModel):
+    title: str = Field(min_length=2, max_length=100)
+    body: str = Field(min_length=2, max_length=500)
+    link: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/admin/broadcast")
+async def admin_broadcast(
+    data: AdminBroadcastIn,
+    admin: User = Depends(admin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send an announcement to all eligible accounts; subscribed devices also receive push."""
+    title = data.title.strip()
+    body = data.body.strip()
+    link = (data.link or "").strip() or None
+    if not title or not body:
+        raise HTTPException(422, "Add both a title and a message.")
+    if link and (not link.startswith("/") or link.startswith("//")):
+        raise HTTPException(422, "Use an internal KNUST Mart link beginning with a single slash.")
+    recipients = (await db.scalars(
+        select(User).where(
+            User.is_email_verified.is_(True),
+            or_(User.user_type != "student", User.is_verified_student.is_(True)),
+            User.is_banned.is_(False),
+            User.anonymized_at.is_(None),
+        )
+    )).all()
+    for recipient in recipients:
+        db.add(Notification(
+            user_id=recipient.id,
+            notification_type="admin_announcement",
+            title=title,
+            body=body,
+            link=link,
+        ))
+    await db.commit()
+    return {"sent": len(recipients)}

@@ -69,6 +69,16 @@ async def _ensure_schema() -> None:
             await send_announcement(s)
     asyncio.create_task(sweeper())
     asyncio.create_task(food_sweeper())
+    from sqlalchemy import text
+    async with engine.begin() as conn:
+        await conn.execute(text("""
+            create table if not exists product_promo_logs (
+                user_id uuid primary key references users(id) on delete cascade,
+                sent_at timestamptz not null default now()
+            )
+        """))
+    from .product_promos import product_promo_loop
+    asyncio.create_task(product_promo_loop())
 
 async def _ensure_promotion_support(engine) -> None:
     from sqlalchemy import text
