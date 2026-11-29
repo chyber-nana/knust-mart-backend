@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..hours import FOOD_CATEGORY, HARD_CLOSE, ordering_status, to_minutes
+from ..hours import FOOD_CATEGORY, HARD_CLOSE, ordering_status, payout_cutoff, to_minutes
 from ..models import Delivery, Product, User
 from ..security import current_user
 
@@ -72,6 +72,7 @@ async def dashboard(user: User = Depends(current_user), db: AsyncSession = Depen
         return float(value or 0)
 
     sold_today = await total(Delivery.paid_at >= start, Delivery.status.not_in(("cancelled", "failed")))
+    cutoff = payout_cutoff()
     orders_today = await db.scalar(
         select(func.count(Delivery.id)).join(Product, Product.id == Delivery.product_id).where(*paid, Delivery.paid_at >= start, Delivery.status.not_in(("cancelled", "failed")))
     )
@@ -81,7 +82,8 @@ async def dashboard(user: User = Depends(current_user), db: AsyncSession = Depen
         "has_food": bool(has_food),
         "sold_today": sold_today,
         "orders_today": orders_today or 0,
-        "coming_tonight": await total(Delivery.status == "delivered", Delivery.seller_paid_at.is_(None)),
+        "coming_tonight": await total(Delivery.status == "delivered", Delivery.seller_paid_at.is_(None), Delivery.completed_at < cutoff) if datetime.now(timezone.utc) < cutoff else 0.0,
+        "coming_tomorrow": await total(Delivery.status == "delivered", Delivery.seller_paid_at.is_(None), Delivery.completed_at >= cutoff) if datetime.now(timezone.utc) < cutoff else await total(Delivery.status == "delivered", Delivery.seller_paid_at.is_(None)),
         "on_the_way": await total(Delivery.status.in_(("pending", "ready_for_pickup", "accepted", "in_transit"))),
         "paid_so_far": await total(Delivery.seller_paid_at.is_not(None)),
     }

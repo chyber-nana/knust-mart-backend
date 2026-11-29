@@ -156,7 +156,7 @@ async def admin_refund(delivery_id: str, admin: User = Depends(admin_user), db: 
 async def admin_release(delivery_id: str, admin: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
     d = await _disputed(db, delivery_id)
     d.status = "delivered"
-    await release_to_seller(db, d)
+    await release_to_seller(db, d, batch=True)
     await db.commit()
     return {"status": d.status}
 

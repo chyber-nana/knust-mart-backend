@@ -157,12 +157,15 @@ async def _transfer(recipient: str, amount_pesewas: int, reference: str, reason:
         raise HTTPException(502, "Payout was not released by the payment provider.")
 
 
-async def release_to_seller(db: AsyncSession, d: Delivery) -> bool:
+async def release_to_seller(db: AsyncSession, d: Delivery, batch: bool = False) -> bool:
     """Pay the seller the item price. Idempotent: the reference is fixed per order, so a retry can never double-pay."""
     if d.paid_at is None or d.refunded_at is not None or d.seller_paid_at is not None or d.status != "delivered":
         return False
     product = await db.get(Product, d.product_id)
     seller = await db.get(User, product.seller_id) if product else None
+    from .hours import FOOD_CATEGORY
+    if product and product.category == FOOD_CATEGORY and not batch:
+        return False  # food vendors are paid once a day by the 10:30pm batch    
     if seller is None or not seller.momo_recipient_code:
         if seller:
             add_notification(db, seller.id, "payout_pending", "Add your MoMo number to get paid",
@@ -231,6 +234,7 @@ async def food_sweeper() -> None:
     """Every 30 seconds: cancel food orders the vendor ignored (5 min) or that no courier took after payment (15 min, refunded)."""
     from .db import Session
     from .hours import FOOD_CATEGORY
+    food_paid_on = None    
     while True:
         try:
             async with Session() as db:
@@ -256,6 +260,24 @@ async def food_sweeper() -> None:
                         await db.commit()
                     except Exception:
                         await db.rollback()
+        except Exception:
+            pass
+        try:
+            from .hours import payout_cutoff
+            now = datetime.now(timezone.utc)
+            cutoff = payout_cutoff(now)
+            if now >= cutoff and food_paid_on != now.date():
+                async with Session() as db:
+                    due = (await db.execute(select(Delivery).join(Product, Product.id == Delivery.product_id).where(
+                        Product.category == FOOD_CATEGORY, Delivery.status == "delivered", Delivery.paid_at.is_not(None),
+                        Delivery.seller_paid_at.is_(None), Delivery.refunded_at.is_(None), Delivery.completed_at < cutoff))).scalars().all()
+                    for d in due:
+                        try:
+                            await release_to_seller(db, d, batch=True)
+                            await db.commit()
+                        except Exception:
+                            await db.rollback()
+                food_paid_on = now.date()
         except Exception:
             pass
         await asyncio.sleep(30)

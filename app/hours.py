@@ -48,3 +48,11 @@ def ordering_status(user, product=None, now: datetime | None = None) -> dict:
     if current >= closes - LAST_ORDER_MINUTES:
         return {**base, "open": False, "paused": False, "message": f"Not taking more orders tonight. Opens tomorrow at {label(opens)}."}
     return {**base, "open": True, "paused": False, "message": None}
+
+PAYOUT_LABEL = "10:30pm"
+
+
+def payout_cutoff(now=None):
+    """Food sales delivered before this moment today are paid out tonight; later ones wait for tomorrow night."""
+    now = now or datetime.now(timezone.utc)
+    return now.replace(hour=22, minute=30, second=0, microsecond=0)
