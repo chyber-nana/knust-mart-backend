@@ -37,6 +37,10 @@ class User(Base):
     anonymized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     terms_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    signup_visitor_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signup_source: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    signup_medium: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    signup_campaign: Mapped[str | None] = mapped_column(String(120), nullable=True)
     business_terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     business_terms_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_courier: Mapped[bool] = mapped_column(default=False, server_default="false", nullable=False)
@@ -385,3 +389,17 @@ class ProductPromoLog(Base):
     __tablename__ = "product_promo_logs"
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+class SiteVisit(Base):
+    """One anonymous page view. Visitors and sessions are random ids made by the browser."""
+    __tablename__ = "site_visits"
+    __table_args__ = (Index("ix_site_visits_visitor", "visitor_id"), Index("ix_site_visits_campaign", "source", "campaign"))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    visitor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    path: Mapped[str] = mapped_column(String(200), nullable=False)
+    source: Mapped[str] = mapped_column(String(80), default="direct", server_default="direct", nullable=False)
+    medium: Mapped[str] = mapped_column(String(80), default="none", server_default="none", nullable=False)
+    campaign: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    referrer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True, nullable=False)

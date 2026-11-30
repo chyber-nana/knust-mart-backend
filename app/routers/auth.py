@@ -109,6 +109,12 @@ async def issue_email_link(db: AsyncSession, email: str) -> None:
     )
 
 
+def _attribution(data) -> tuple[str | None, str | None, str | None, str | None]:
+    """Which visitor and campaign brought this sign-up (anonymous marketing attribution)."""
+    tidy = lambda value, n=80: ((value or "").strip().lower()[:n] or None)  # noqa: E731
+    return (tidy(data.visitor_id, 64), tidy(data.signup_source) or "direct", tidy(data.signup_medium) or "none", tidy(data.signup_campaign, 120))
+
+
 @router.post("/register", status_code=201)
 async def register(data: RegisterIn, db: AsyncSession = Depends(get_db)):
     email = data.email.lower()
@@ -121,6 +127,8 @@ async def register(data: RegisterIn, db: AsyncSession = Depends(get_db)):
         existing.full_name, existing.password_hash = data.full_name, pwd.hash(data.password)
         existing.user_type = data.account_type
         existing.phone_number = data.phone_number
+        if not existing.signup_visitor_id:
+            existing.signup_visitor_id, existing.signup_source, existing.signup_medium, existing.signup_campaign = _attribution(data)
         existing.terms_accepted_at, existing.terms_version = datetime.now(timezone.utc), TERMS_VERSION
         await db.commit()
         await (issue_otp if data.account_type == "student" else issue_email_link)(db, email)
@@ -129,6 +137,7 @@ async def register(data: RegisterIn, db: AsyncSession = Depends(get_db)):
     user = User(full_name=data.full_name, email=email, password_hash=pwd.hash(data.password),
                 user_type=data.account_type, phone_number=data.phone_number, hostel_or_business_address=data.hostel_or_business_address,
                 terms_accepted_at=datetime.now(timezone.utc), terms_version=TERMS_VERSION)
+    user.signup_visitor_id, user.signup_source, user.signup_medium, user.signup_campaign = _attribution(data)
     db.add(user)
     await db.flush()
     registered_count = await db.scalar(select(func.count(User.id)))

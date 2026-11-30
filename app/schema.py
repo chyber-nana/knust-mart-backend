@@ -26,6 +26,10 @@ class UserRegisterSchema(BaseModel):
     terms_version: str = Field(min_length=1, max_length=32)
     hostel_or_business_address: str | None = None
     store_name: str | None = None
+    visitor_id: str | None = Field(default=None, max_length=64)
+    signup_source: str | None = Field(default=None, max_length=80)
+    signup_medium: str | None = Field(default=None, max_length=80)
+    signup_campaign: str | None = Field(default=None, max_length=120)
 
     @field_validator("phone_number", mode="before")
     @classmethod
