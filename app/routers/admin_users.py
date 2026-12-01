@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_db
-from ..models import Delivery, EmailVerification, PasswordReset, Payment, Product, User, UserBadge
+from ..models import Delivery, EmailVerification, PasswordReset, Payment, PhoneAuthCode, Product, User, UserBadge
 from ..security import admin_user, pwd
 from ..stock import ACTIVE_ORDER
 
@@ -35,6 +35,7 @@ def user_card(user: User) -> dict:
         "user_type": user.user_type,
         "is_verified_student": user.is_verified_student,
         "is_email_verified": user.is_email_verified,
+        "phone_verified": bool(user.phone_verified_at),
         "is_verified": user.is_verified,
         "is_courier": user.is_courier,
         "is_banned": user.is_banned,
@@ -296,6 +297,8 @@ async def anonymize_user(
     original_email = user.email
     await db.execute(delete(EmailVerification).where(EmailVerification.email == original_email))
     await db.execute(delete(PasswordReset).where(PasswordReset.email == original_email))
+    if user.phone_number:
+        await db.execute(delete(PhoneAuthCode).where(PhoneAuthCode.phone_number == user.phone_number))
     await db.execute(delete(UserBadge).where(UserBadge.user_id == user.id))
 
     user.full_name = "Deleted user"
@@ -311,6 +314,7 @@ async def anonymize_user(
     user.otp_expires_at = None
     user.hostel_or_business_address = None
     user.phone_number = None
+    user.phone_verified_at = None
     user.whatsapp_number = None
     user.momo_network = None
     user.momo_number = None

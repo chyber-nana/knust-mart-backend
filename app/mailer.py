@@ -3,6 +3,8 @@ import re
 import httpx
 
 def _deliver(to: str, subject: str, text_body: str, html_body: str) -> None:
+    if to.endswith("@phone.knustmart.site"):
+        return
     key = os.environ.get("BREVO_API_KEY")
     raw_sender = os.environ.get("MAIL_FROM", "messenger@knustmart.site")
     if "<" in raw_sender and ">" in raw_sender:
@@ -26,6 +28,8 @@ def _deliver(to: str, subject: str, text_body: str, html_body: str) -> None:
 
 
 def send_email(to: str, subject: str, body: str, html_body: str | None = None) -> None:
+    if to.endswith("@phone.knustmart.site"):
+        return
     # Link emails keep the branded verification template. Everything else (e.g. the
     # 6-digit code) is sent exactly as written, with its own subject and body.
     if re.search(r'https?://[^\s<>"]+', body):
@@ -34,6 +38,8 @@ def send_email(to: str, subject: str, body: str, html_body: str | None = None) -
     _deliver(to, subject, body, html_body or f"<p>{body}</p>")
 
 def send_verification_email(to: str, verify_url: str, user_name: str = "Student") -> None:
+    if to.endswith("@phone.knustmart.site"):
+        return
     key = os.environ.get("BREVO_API_KEY")
     raw_sender = os.environ.get("MAIL_FROM", "messenger@knustmart.site")
     

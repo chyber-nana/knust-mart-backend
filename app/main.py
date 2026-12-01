@@ -7,7 +7,7 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from . import realtime  # noqa: F401  registers live notification/message publishing
-from .routers import push as push_router, admin_stats, analytics, admin_users, ads, appeals, auth, deliveries, messages, notifications, payments, products, reviews, stores, uploads, vendors, friends, dm, shop
+from .routers import push as push_router, admin_stats, analytics, admin_users, ads, appeals, auth, deliveries, messages, notifications, payments, products, reviews, stores, uploads, vendors, friends, dm, shop, phone_auth
 
 # Add this right at the very bottom of your main.py file:
 app = FastAPI(title="KNUST Mart API")
@@ -37,6 +37,8 @@ app.include_router(auth.router)
 app.include_router(admin_users.router)
 app.include_router(admin_stats.router)
 app.include_router(analytics.router)
+app.include_router(phone_auth.router)
+app.include_router(phone_auth.admin_router)
 app.include_router(push_router.router)
 app.include_router(shop.router)
 app.include_router(appeals.router)
@@ -64,8 +66,12 @@ async def _startup_tasks() -> None:
     from .switches import escrow_enabled
 
     if escrow_enabled():
-        async with Session() as s:
-            await send_announcement(s)
+        try:
+            async with Session() as s:
+                await send_announcement(s)
+        except Exception:
+            import logging
+            logging.getLogger("knustmart").exception("Escrow announcement skipped")
 
     asyncio.create_task(sweeper())
     asyncio.create_task(food_sweeper())
