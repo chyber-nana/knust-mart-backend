@@ -73,8 +73,5 @@ async def _startup_tasks() -> None:
             import logging
             logging.getLogger("knustmart").exception("Escrow announcement skipped")
 
-    asyncio.create_task(sweeper())
-    asyncio.create_task(food_sweeper())
-
     from .product_promos import product_promo_loop
     asyncio.create_task(product_promo_loop())
