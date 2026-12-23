@@ -27,18 +27,12 @@ def run_migrations_offline() -> None:
     with context.begin_transaction():
         context.run_migrations()
 
-
 def do_run_migrations(connection) -> None:
-    # A session-level PostgreSQL advisory lock serializes migrations if two
-    # Render deploys/instances happen to start at the same time.
-    connection.exec_driver_sql("SELECT pg_advisory_lock(731904221)")
-    try:
-        context.configure(connection=connection, target_metadata=target_metadata)
-        with context.begin_transaction():
-            context.run_migrations()
-    finally:
-        connection.exec_driver_sql("SELECT pg_advisory_unlock(731904221)")
-
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        # Stops two deploys migrating at once. Released automatically on commit.
+        connection.exec_driver_sql("SELECT pg_advisory_xact_lock(731904221)")
+        context.run_migrations()
 
 async def run_migrations_online() -> None:
     connectable = async_engine_from_config(
