@@ -1232,18 +1232,21 @@ async def test_verify_endpoint_settles_payment_for_its_owner_only(web_client, mo
 
 
 @pytest.mark.asyncio
-async def test_business_is_required_for_external_listing_and_storefront_edits(web_client):
+async def test_unactivated_external_can_list_and_storefront_edits_still_require_business(web_client):
     client, db, _ = web_client
     vendor = await add_user(db, user_type="external")
     student = await add_user(db)
     listing = {"title": "Phone case", "description": "New", "price": "10.00", "category": "Electronics",
-               "condition": "New", "hall_location": "Unity", "image_urls": [f"{PUBLIC_BASE}/{'b' * 32}.jpg"]}
+               "condition": "New", "hall_location": "Unity", "stock": 1, "whatsapp_number": "+233241234567",
+               "image_urls": [f"{PUBLIC_BASE}/{'b' * 32}.jpg"]}
 
-    blocked_listing = await client.post("/products", headers=auth(vendor), json=listing)
+    vendor_listing = await client.post("/products", headers=auth(vendor), json=listing)
     blocked_store = await client.patch("/vendors/me", headers=auth(student), json={"store_bio": "Hello"})
     student_listing = await client.post("/products", headers=auth(student), json=listing)
 
-    assert blocked_listing.status_code == 403
+    assert vendor_listing.status_code == 201
+    assert vendor.whatsapp_number == "+233241234567"
+    assert vendor.store_activated_at is None
     assert blocked_store.status_code == 403
     assert student_listing.status_code == 201  # students can still sell personal items without a business
 

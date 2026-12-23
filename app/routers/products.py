@@ -58,6 +58,7 @@ class ProductIn(BaseModel):
     sizes: list[str] = Field(default_factory=list, max_length=12)
     available_from: str | None = None
     available_until: str | None = None
+    whatsapp_number: str | None = Field(default=None, max_length=32, pattern=r"^\+?[0-9][0-9 ()-]{5,30}$")
 
     @field_validator("available_from", "available_until", mode="before")
     @classmethod
@@ -176,8 +177,6 @@ async def detail(product_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
 async def create(data: ProductIn, user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):
     if user.store_suspended_at is not None:
         raise HTTPException(403, "This business is currently suspended.")
-    if user.store_activated_at is None:
-        raise HTTPException(403, "Create your business to start selling.")
     if data.category not in CATEGORIES:
         raise HTTPException(422, "Choose a listed category.")
     is_service = data.category == "Services"
@@ -202,6 +201,8 @@ async def create(data: ProductIn, user: User = Depends(get_verified_user), db: A
         sizes=[] if is_service else clean_options(data.sizes),
         **dict(zip(("available_from", "available_until"), meal_window(data.available_from, data.available_until, data.category))),
     )
+    if data.whatsapp_number:
+        user.whatsapp_number = data.whatsapp_number.strip()
     db.add(p)
     await db.flush()
     db.add_all(ProductImage(product_id=p.id, image_url=u) for u in data.image_urls)
