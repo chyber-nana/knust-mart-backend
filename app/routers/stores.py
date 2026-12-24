@@ -47,59 +47,6 @@ async def activation_status(user: User = Depends(get_verified_user), db: AsyncSe
     }
 
 
-@router.post("/activate")
-async def activate_store(data: ActivateIn, user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):
-    """Create the user's business: a free launch slot if one is left, otherwise a Paystack checkout.
-    Nothing is written to the account until the business is actually created."""
-    if user.store_activated_at is not None:
-        return {"status": "active", "activation_type": user.store_activation_type}
-    name = data.store_name.strip()
-    if len(name) < 2:
-        raise HTTPException(422, "Enter a business name.")
-    details = {"store_name": name, "phone_number": data.phone_number.strip(),
-               "business_terms_version": TERMS_VERSION}
-    if data.hostel_or_business_address is not None:
-        details["hostel_or_business_address"] = data.hostel_or_business_address.strip() or None
-
-    if await claim_free_slot(db, user):
-        apply_store_details(user, details)
-        add_notification(
-            db, user.id, "store_activated", "Your business is live",
-            "You got one of the free launch spots. Add your logo and banner next.", "/store/edit",
-        )
-        await db.commit()
-        return {"status": "active", "activation_type": "free_launch"}
-    await db.commit()  # releases the slot lock before calling Paystack
-
-    amount = store_fee_pesewas(user.user_type)
-    if amount <= 0:
-        raise HTTPException(503, "Business activation is not available right now.")
-    frontend_url = os.environ.get("FRONTEND_URL")
-    if not frontend_url:
-        raise HTTPException(503, "Payments are not available right now.")
-    reference = new_reference()
-    checkout = await paystack_initialize(
-        email=user.email,
-        amount=amount,
-        reference=reference,
-        callback_url=f"{frontend_url.rstrip('/')}/store/activated?reference={reference}",
-        metadata={"user_id": str(user.id), "purpose": PURPOSE_STORE},
-    )
-    db.add(Payment(
-        user_id=user.id, purpose=PURPOSE_STORE, reference=reference,
-        amount_pesewas=amount, currency=CURRENCY, status="pending",
-        provider_payload={"pending_store": details},
-    ))
-    await db.commit()
-    return {
-        "status": "payment_required",
-        "authorization_url": checkout["authorization_url"],
-        "reference": reference,
-        "amount": amount / 100,
-        "currency": CURRENCY,
-    }
-
-
 @router.delete("/me")
 async def delete_business(user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):
     if user.store_activated_at is None:
