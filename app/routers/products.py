@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from ..catalog import CAMPUS_PLACES, CATEGORIES, CONDITIONS, DELIVERY_FEE, FEES, LOCATIONS, OFF_CAMPUS, clean_location
 from ..db import get_db
@@ -13,7 +13,7 @@ from ..hours import FOOD_CATEGORY, ordering_status, to_minutes
 from ..switches import courier_enabled, escrow_enabled
 from ..billing import CURRENCY, PURPOSE_PROMOTION, new_reference, paystack_initialize, promotion_fee_pesewas
 from ..models import ChatMessage, Delivery, Payment, Product, ProductImage, Review, User
-from ..security import get_verified_user
+from ..security import admin_user, get_verified_user
 from ..stock import sync_after_stock_edit
 from .uploads import is_uploaded_image_url
 
@@ -104,6 +104,7 @@ async def images_for(db: AsyncSession, ids: list) -> dict:
 def card(p: Product, u: User, imgs: list[str]) -> dict:
     return {"id": str(p.id), "title": p.title, "price": float(p.price), "category": p.category, "condition": p.condition,
             "hall_location": p.hall_location, "stock": p.stock, "colors": p.colors or [], "sizes": p.sizes or [], "available_from": p.available_from, "available_until": p.available_until, "image": imgs[0] if imgs else None, "is_promoted": bool(p.is_promoted),
+            "created_at": p.created_at.isoformat() if p.created_at else None,
             "is_food": p.category == FOOD_CATEGORY,
             "seller": {
                 "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
@@ -164,6 +165,7 @@ async def detail(product_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
         "colors": p.colors or [],
         "sizes": p.sizes or [],
         "status": p.status,
+        "whatsapp_taps": p.whatsapp_taps,
         "seller": {
             "id": str(u.id), "name": u.store_name or u.full_name, "user_type": u.user_type,
             "pickup_location": u.hostel_or_business_address or p.hall_location,
@@ -217,6 +219,28 @@ async def owned_product(product_id: uuid.UUID, user: User, db: AsyncSession) -> 
     if product.seller_id != user.id:
         raise HTTPException(403, "You can only manage your own listings.")
     return product
+
+class FeaturedIn(BaseModel):
+    featured: bool
+
+
+@router.post("/{product_id}/whatsapp-tap", status_code=204)
+async def count_whatsapp_tap(product_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+    await db.execute(update(Product).where(Product.id == product_id)
+                     .values(whatsapp_taps=Product.whatsapp_taps + 1))
+    await db.commit()
+
+
+@router.post("/{product_id}/featured")
+async def set_featured(product_id: uuid.UUID, data: FeaturedIn,
+                       _: User = Depends(admin_user), db: AsyncSession = Depends(get_db)):
+    product = await db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(404, "Listing not found.")
+    product.is_promoted = data.featured
+    await db.commit()
+    return {"featured": product.is_promoted}
+
 
 @router.post("/{product_id}/restock")
 async def restock(product_id: uuid.UUID, data: RestockIn, user: User = Depends(get_verified_user), db: AsyncSession = Depends(get_db)):

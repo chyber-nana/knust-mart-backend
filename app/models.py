@@ -153,6 +153,7 @@ class Product(Base):
     available_from: Mapped[str | None] = mapped_column(Text, nullable=True)
     available_until: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_promoted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    whatsapp_taps: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 class ProductImage(Base):
