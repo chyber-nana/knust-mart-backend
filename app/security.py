@@ -74,11 +74,12 @@ async def enforce_rate_limit(
         raise HTTPException(status_code=429, detail="Too many attempts. Try again later.")
 
 
-def make_token(data: any, expires_delta: timedelta = timedelta(days=1)) -> str:
+def make_token(data: any, expires_delta: timedelta | None = None) -> str:
     if isinstance(data, dict):
         to_encode = data.copy()
     else:
         to_encode = {"sub": str(data)}
+    expires_delta = expires_delta or timedelta(days=1 if isinstance(data, dict) else 30)
     expire = datetime.now(timezone.utc) + expires_delta
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET, algorithm=ALGORITHM)

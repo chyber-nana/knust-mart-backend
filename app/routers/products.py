@@ -330,7 +330,11 @@ async def delete_listing(
     db: AsyncSession = Depends(get_db),
 ):
     """Listings with delivery, chat or review history stay for the record: mark them sold instead."""
-    product = await owned_product(product_id, user, db)
+    product = await db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(404, "Listing not found.")
+    if product.seller_id != user.id and not user.is_admin:
+        raise HTTPException(403, "You can only manage your own listings.")
     has_delivery = await db.scalar(select(Delivery.id).where(Delivery.product_id == product.id).limit(1))
     has_chat = await db.scalar(select(ChatMessage.id).where(ChatMessage.product_id == product.id).limit(1))
     has_review = await db.scalar(

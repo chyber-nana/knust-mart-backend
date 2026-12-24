@@ -17,8 +17,11 @@ router = APIRouter(prefix="/notifications", tags=["notifications"])
 async def stream_notifications(
     request: Request,
     user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    return await user_event_stream(request, user.id)
+    user_id = user.id
+    await db.close()  # free the connection before the long stream starts
+    return await user_event_stream(request, user_id)
 
 
 @router.get("")
